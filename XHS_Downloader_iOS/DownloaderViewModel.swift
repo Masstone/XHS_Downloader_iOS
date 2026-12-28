@@ -41,6 +41,17 @@ enum PhotoLibraryError: LocalizedError {
     }
 }
 
+/// On-device testing shows Photos stops chaining these imported Live Photos
+/// once adjacent creation dates exceed about two seconds. A 1.9-second cadence
+/// minimizes clip overlap without sitting on that boundary.
+enum PhotoImportTimeline {
+    static let interval: TimeInterval = 1.9
+
+    static func creationDate(base: Date, mediaIndex: Int) -> Date {
+        base.addingTimeInterval(Double(max(0, mediaIndex)) * interval)
+    }
+}
+
 protocol PhotoLibraryServing: Sendable {
     func saveMedia(at fileURL: URL, isVideo: Bool, originalFilename: String?, creationDate: Date?) async throws -> String
     func saveLivePhoto(photoURL: URL, pairedVideoURL: URL, originalFilename: String?, creationDate: Date?) async throws -> String
@@ -3392,16 +3403,19 @@ final class DownloadCoordinator: ObservableObject {
         }
     }
 
-    /// "Write publish time" is only meaningful with a real publish date. It sets
-    /// the Photos creation date and the archived file's modification date, so a
-    /// library sorted by date matches the note rather than the download.
-    private func publishDate(for taskID: UUID) -> Date? {
-        guard let policy = task(for: taskID)?.policy, policy.writePublishTime else { return nil }
-        return task(for: taskID)?.resolvedNote?.metadata.publishedAt
+    /// Anchors every asset in a task to a deterministic, increasing timeline.
+    /// The publish date remains the base when requested. Otherwise the stable
+    /// download instant replaces Photos' processing-time-dependent default.
+    private func photoCreationDate(for taskID: UUID, mediaIndex: Int) -> Date? {
+        guard let task = task(for: taskID) else { return nil }
+        let policy = task.policy ?? settings.policy
+        let publishDate = policy.writePublishTime ? task.resolvedNote?.metadata.publishedAt : nil
+        let base = publishDate ?? task.downloadInstant ?? task.createdAt
+        return PhotoImportTimeline.creationDate(base: base, mediaIndex: mediaIndex)
     }
 
     private func recordAsset(file: URL, isVideo: Bool, key: String, taskID: UUID, paired: URL? = nil,
-                             originalName: String? = nil, files: [String] = [],
+                             originalName: String? = nil, creationDate: Date? = nil, files: [String] = [],
                              reusedFiles: [String] = []) async throws {
         if task(for: taskID)?.mediaAssets.contains(where: { $0.sourceMediaID == key }) == true {
             if !files.isEmpty || !reusedFiles.isEmpty {
@@ -3430,7 +3444,6 @@ final class DownloadCoordinator: ObservableObject {
         let fileName = originalName ?? (UUID(uuidString: String(stagedName.prefix(36))) != nil && stagedName.dropFirst(36).first == "_"
             ? String(stagedName.dropFirst(37)) : stagedName)
         let identifier: String
-        let creationDate = publishDate(for: taskID)
         if let paired {
             identifier = try await photoLibrary.saveLivePhoto(photoURL: file, pairedVideoURL: paired,
                                                               originalFilename: fileName, creationDate: creationDate)
@@ -3627,7 +3640,7 @@ final class DownloadCoordinator: ObservableObject {
                 return failures
             }
             try Task.checkCancellation()
-            for (_, item) in batch {
+            for (mediaIndex, item) in batch {
                 try Task.checkCancellation()
                 if completed.contains(item.stableID) { continue }
                 do {
@@ -3767,9 +3780,11 @@ final class DownloadCoordinator: ObservableObject {
                         photosResult = previous?.photos ?? DestinationResult(state: .saved)
                     } else if wantsPhotos {
                         do {
+                            let creationDate = photoCreationDate(for: taskID, mediaIndex: mediaIndex)
                             let outcome = try await saveToPhotos(
                                 item, photo: photo, motion: motion, motionKey: motionKey, mode: mode,
-                                archived: archived, reusedArchived: reusedArchived, taskID: taskID)
+                                creationDate: creationDate, archived: archived,
+                                reusedArchived: reusedArchived, taskID: taskID)
                             photosResult.state = .saved
                             photosResult.reference = task(for: taskID)?.mediaAssets
                                 .last { $0.sourceMediaID == item.stableID || $0.sourceMediaID == item.stableID + ":still" }?
@@ -3895,11 +3910,11 @@ final class DownloadCoordinator: ObservableObject {
     /// retryable instead of being counted as saved twice.
     @discardableResult
     private func saveToPhotos(_ item: RemoteMedia, photo: URL, motion: URL?, motionKey: String,
-                              mode: LivePhotoMode, archived: [String], reusedArchived: [String] = [],
-                              taskID: UUID) async throws -> LivePhotoOutcome? {
+                              mode: LivePhotoMode, creationDate: Date?, archived: [String],
+                              reusedArchived: [String] = [], taskID: UUID) async throws -> LivePhotoOutcome? {
         guard item.type == .livePhoto, mode != .still, let motion else {
             try await recordAsset(file: photo, isVideo: item.isVideo, key: item.stableID, taskID: taskID,
-                                  files: archived, reusedFiles: reusedArchived)
+                                  creationDate: creationDate, files: archived, reusedFiles: reusedArchived)
             return item.type == .livePhoto ? .componentsOnly : nil
         }
         let stillArchived = archived.first.map { [$0] } ?? []
@@ -3917,7 +3932,7 @@ final class DownloadCoordinator: ObservableObject {
                 try await recordAsset(file: pair.photo, isVideo: false, key: item.stableID, taskID: taskID,
                                       paired: pair.video,
                                       originalName: item.fileBaseName + "." + pair.photo.pathExtension,
-                                      files: archived, reusedFiles: reusedArchived)
+                                      creationDate: creationDate, files: archived, reusedFiles: reusedArchived)
                 // Remove any prior `:still` / `:motion` fallback records from an
                 // earlier failed merge attempt so the merged Live Photo replaces them.
                 let fallbackKeys: Set<String> = [item.stableID + ":still", motionKey]
@@ -3953,17 +3968,19 @@ final class DownloadCoordinator: ObservableObject {
                 // Preserve both originals and say so. The resource stays failed
                 // so "retry failed items" can attempt the merge again.
                 try Task.checkCancellation()
+                let motionCreationDate = creationDate?.addingTimeInterval(0.001)
                 try await recordAsset(file: photo, isVideo: false, key: item.stableID + ":still", taskID: taskID,
-                                      files: stillArchived, reusedFiles: stillReused)
+                                      creationDate: creationDate, files: stillArchived, reusedFiles: stillReused)
                 try await recordAsset(file: motion, isVideo: true, key: motionKey, taskID: taskID,
-                                      files: motionArchived, reusedFiles: motionReused)
+                                      creationDate: motionCreationDate, files: motionArchived, reusedFiles: motionReused)
                 return .componentsOnly
             }
         }
+        let motionCreationDate = creationDate?.addingTimeInterval(0.001)
         try await recordAsset(file: photo, isVideo: false, key: item.stableID + ":still", taskID: taskID,
-                              files: stillArchived, reusedFiles: stillReused)
+                              creationDate: creationDate, files: stillArchived, reusedFiles: stillReused)
         try await recordAsset(file: motion, isVideo: true, key: motionKey, taskID: taskID,
-                              files: motionArchived, reusedFiles: motionReused)
+                              creationDate: motionCreationDate, files: motionArchived, reusedFiles: motionReused)
         return .componentsOnly
     }
 

@@ -1057,12 +1057,19 @@ private final class FlowFixtureProtocol: URLProtocol, @unchecked Sendable {
         // A path containing "live" is served as a real Live Photo: the image
         // carries a `stream` with a motion component, which is the parser's
         // explicit pairing signal.
-        let imageEntry = id.contains("live")
-            ? "{\"urlDefault\":\"https://media.example/\(id).png\",\"stream\":{\"h264\":[{\"masterUrl\":\"https://media.example/\(id)-motion.mp4\",\"videoBitrate\":1000}]}}"
-            : "{\"urlDefault\":\"https://media.example/\(id).png\"}"
+        let imageEntries: String
+        if id.contains("multi") {
+            imageEntries = [1, 2].map {
+                "{\"urlDefault\":\"https://media.example/\(id)-\($0).png\"}"
+            }.joined(separator: ",")
+        } else if id.contains("live") {
+            imageEntries = "{\"urlDefault\":\"https://media.example/\(id).png\",\"stream\":{\"h264\":[{\"masterUrl\":\"https://media.example/\(id)-motion.mp4\",\"videoBitrate\":1000}]}}"
+        } else {
+            imageEntries = "{\"urlDefault\":\"https://media.example/\(id).png\"}"
+        }
         let html = """
         <script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"\(id)":{"note":{
-        "noteId":"\(id)","title":"Fixture","desc":"Body","imageList":[\(imageEntry)]
+        "noteId":"\(id)","title":"Fixture","desc":"Body","imageList":[\(imageEntries)]
         }}}}};</script>
         """
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
@@ -1082,6 +1089,25 @@ private struct FlowStubPhotoLibrary: PhotoLibraryServing {
     }
     func saveLivePhoto(photoURL: URL, pairedVideoURL: URL, originalFilename: String?, creationDate: Date?) async throws -> String {
         "stub-live-\(UUID().uuidString)"
+    }
+}
+
+private final class FlowRecordingPhotoLibrary: PhotoLibraryServing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedDates: [Date?] = []
+    var creationDates: [Date?] { lock.withLock { recordedDates } }
+
+    func deleteAssets(localIdentifiers: [String]) async throws {}
+    func removeAssetsFromAppAlbum(localIdentifiers: [String]) async {}
+
+    func saveMedia(at fileURL: URL, isVideo: Bool, originalFilename: String?, creationDate: Date?) async throws -> String {
+        lock.withLock { recordedDates.append(creationDate) }
+        return "recorded-photo-\(UUID().uuidString)"
+    }
+
+    func saveLivePhoto(photoURL: URL, pairedVideoURL: URL, originalFilename: String?, creationDate: Date?) async throws -> String {
+        lock.withLock { recordedDates.append(creationDate) }
+        return "recorded-live-\(UUID().uuidString)"
     }
 }
 
@@ -1137,6 +1163,27 @@ private struct FlowHarness {
 }
 
 struct DestinationFlowTests {
+    @Test @MainActor func photosReceiveDeterministicCreationTimeline() async throws {
+        var policy = DownloadPolicy()
+        policy.destination = .photos
+        let photos = FlowRecordingPhotoLibrary()
+        let harness = try await FlowHarness(policy: policy, photoLibrary: photos)
+        defer { harness.cleanUp() }
+
+        _ = await harness.coordinator.enqueue(
+            "https://www.xiaohongshu.com/explore/multitimeline", behavior: .direct
+        ).value
+        try await harness.waitForIdle()
+
+        let task = try #require(harness.coordinator.tasks.first)
+        let base = try #require(task.downloadInstant)
+        let dates = photos.creationDates.compactMap { $0 }
+        #expect(task.status == .completed)
+        #expect(dates.count == 2)
+        #expect(abs(dates[0].timeIntervalSince(base)) < 0.001)
+        #expect(abs(dates[1].timeIntervalSince(base) - PhotoImportTimeline.interval) < 0.001)
+    }
+
     @Test @MainActor func retryOnlyFillsFailedFilesDestination() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

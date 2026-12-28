@@ -12,6 +12,20 @@ struct LivePhotoNoteRegressionTests {
         try #require(Bundle(for: LivePhotoFixtureBundle.self).url(forResource: name, withExtension: ext))
     }
 
+    @Test func photoImportTimelineStaysBelowObservedChainingBoundary() {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        let dates = (0..<4).map { PhotoImportTimeline.creationDate(base: base, mediaIndex: $0) }
+        #expect(dates.first == base)
+        for (index, date) in dates.enumerated() {
+            #expect(abs(date.timeIntervalSince(base) - Double(index) * PhotoImportTimeline.interval) < 0.001)
+        }
+        for (earlier, later) in zip(dates, dates.dropFirst()) {
+            let gap = later.timeIntervalSince(earlier)
+            #expect(gap > 0)
+            #expect(gap < 2)
+        }
+    }
+
     @Test func mobileShareRetainsNoteTokenAndChoosesOriginalBeforeWebThumbnail() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MobileShareFixtureProtocol.self]
