@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -87,7 +87,31 @@ jobs:
             -scheme XHS_Downloader_iOS \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/XHSDerivedData" \
             -arch arm64 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Package and verify unsigned IPA
+        id: ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRODUCTS="$RUNNER_TEMP/XHSDerivedData/Build/Products/Release-iphoneos"
+          APP_PATH=$(find "$PRODUCTS" -maxdepth 1 -type d -name '*.app' -print -quit)
+          test -n "$APP_PATH"
+          IPA_PATH="$RUNNER_TEMP/XHS-Downloader-iOS-${GITHUB_SHA::7}-unsigned.ipa"
+          python3 scripts/package-unsigned-ipa.py --app "$APP_PATH" --output "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH"
+          ls -lh "$IPA_PATH"
+          echo "path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: XHS-Downloader-iOS-${{ github.sha }}-unsigned
+          path: ${{ steps.ipa.outputs.path }}
+          if-no-files-found: error
+          retention-days: 14
