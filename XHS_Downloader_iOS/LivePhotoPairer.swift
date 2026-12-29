@@ -77,6 +77,7 @@ enum LivePhotoPairer {
 
     private static func remux(_ source: URL, to destination: URL, identifier: String) async throws {
         let asset = AVURLAsset(url: source)
+        let sourceDuration = try await asset.load(.duration)
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: destination, fileType: .mov)
         let contentID = AVMutableMetadataItem()
@@ -86,6 +87,7 @@ enum LivePhotoPairer {
         writer.metadata = try await asset.load(.metadata).filter { $0.identifier != .quickTimeMetadataContentIdentifier } + [contentID]
 
         var streams: [(output: AVAssetReaderTrackOutput, input: AVAssetWriterInput, isVideo: Bool)] = []
+        var videoTimeRange: CMTimeRange?
         for type in [AVMediaType.video, .audio] {
             let tracks = try await asset.loadTracks(withMediaType: type)
             for track in tracks {
@@ -96,7 +98,10 @@ enum LivePhotoPairer {
                 output.alwaysCopiesSampleData = false
                 let input = AVAssetWriterInput(mediaType: type, outputSettings: nil, sourceFormatHint: hint)
                 input.expectsMediaDataInRealTime = false
-                if type == .video { input.transform = try await track.load(.preferredTransform) }
+                if type == .video {
+                    input.transform = try await track.load(.preferredTransform)
+                    videoTimeRange = try await track.load(.timeRange)
+                }
                 guard reader.canAdd(output), writer.canAdd(input) else { continue }
                 reader.add(output)
                 writer.add(input)
@@ -124,8 +129,11 @@ enum LivePhotoPairer {
             throw reader.error ?? LivePhotoPairingError.unsupported
         }
 
-        // Pull the first valid (non-marker) sample of each stream serially to
-        // align startSession and still-image-time with the source timeline.
+        // Pull the first valid (non-marker) sample of each stream serially.
+        // AVAssetReader is not safe for concurrent reads. The writer session,
+        // however, must follow the asset timeline rather than the first sample's
+        // presentation timestamp: B-frame composition offsets can put that PTS
+        // after zero and would silently trim the beginning of the visible movie.
         func nextValidSample(from output: AVAssetReaderTrackOutput) throws -> CMSampleBuffer? {
             while let sample = output.copyNextSampleBuffer() {
                 if CMSampleBufferGetNumSamples(sample) > 0 { return sample }
@@ -137,26 +145,19 @@ enum LivePhotoPairer {
         do {
             var pending: [CMSampleBuffer?] = []
             var finished: [Bool] = []
-            var sessionStart: CMTime?
-            var videoStart: CMTime?
             for stream in streams {
                 let first = try nextValidSample(from: stream.output)
                 pending.append(first)
                 finished.append(first == nil)
-                if let first {
-                    let pts = CMSampleBufferGetPresentationTimeStamp(first)
-                    if pts.isValid && pts.isNumeric {
-                        if let current = sessionStart {
-                            if CMTimeCompare(pts, current) < 0 { sessionStart = pts }
-                        } else {
-                            sessionStart = pts
-                        }
-                        if stream.isVideo, videoStart == nil { videoStart = pts }
-                    }
-                }
             }
-            let start = sessionStart ?? .zero
-            let stillStart = videoStart ?? start
+            let start = CMTime.zero
+            let stillStart: CMTime
+            if let videoStart = videoTimeRange?.start, videoStart.isValid, videoStart.isNumeric,
+               CMTimeCompare(videoStart, .zero) >= 0 {
+                stillStart = videoStart
+            } else {
+                stillStart = .zero
+            }
             writer.startSession(atSourceTime: start)
             let time = AVMutableMetadataItem()
             time.keySpace = .quickTimeMetadata
@@ -210,6 +211,9 @@ enum LivePhotoPairer {
             }
             try Task.checkCancellation()
             guard reader.status == .completed else { throw reader.error ?? LivePhotoPairingError.unsupported }
+            if sourceDuration.isValid, sourceDuration.isNumeric, CMTimeCompare(sourceDuration, .zero) > 0 {
+                writer.endSession(atSourceTime: sourceDuration)
+            }
             await writer.finishWriting()
             guard writer.status == .completed else { throw writer.error ?? LivePhotoPairingError.unsupported }
         } catch {

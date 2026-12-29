@@ -69,8 +69,18 @@ struct LivePhotoNoteRegressionTests {
             }
         }
         #expect(live != nil)
-        let inputTrack = try #require(try await AVURLAsset(url: motion).loadTracks(withMediaType: .video).first)
-        let outputTrack = try #require(try await AVURLAsset(url: pair.video).loadTracks(withMediaType: .video).first)
+        let inputAsset = AVURLAsset(url: motion)
+        let outputAsset = AVURLAsset(url: pair.video)
+        let inputDuration = try await inputAsset.load(.duration)
+        let outputDuration = try await outputAsset.load(.duration)
+        let durationTolerance = 1.0 / 600.0 + 0.000_001
+        #expect(abs(CMTimeGetSeconds(inputDuration) - CMTimeGetSeconds(outputDuration)) <= durationTolerance)
+        let inputTrack = try #require(try await inputAsset.loadTracks(withMediaType: .video).first)
+        let outputTrack = try #require(try await outputAsset.loadTracks(withMediaType: .video).first)
+        let inputRange = try await inputTrack.load(.timeRange)
+        let outputRange = try await outputTrack.load(.timeRange)
+        #expect(abs(CMTimeGetSeconds(inputRange.start) - CMTimeGetSeconds(outputRange.start)) <= durationTolerance)
+        #expect(abs(CMTimeGetSeconds(inputRange.end) - CMTimeGetSeconds(outputRange.end)) <= durationTolerance)
         let inputFormat = try #require(try await inputTrack.load(.formatDescriptions).first)
         let outputFormat = try #require(try await outputTrack.load(.formatDescriptions).first)
         #expect(CMFormatDescriptionGetMediaSubType(inputFormat) == CMFormatDescriptionGetMediaSubType(outputFormat))
