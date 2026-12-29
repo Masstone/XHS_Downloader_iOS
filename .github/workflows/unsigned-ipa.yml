@@ -1,0 +1,80 @@
+name: Unsigned IPA
+
+on:
+  push:
+    branches: ['fix/**']
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Build unsigned IPA
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Inspect toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      - name: Validate plists and string catalogs
+        run: |
+          plutil -lint XHS-Downloader-iOS-Info.plist ShareExtension-Info.plist XHS_Downloader_iOS/XHS_Downloader_iOS.entitlements ShareExtension/ShareExtension.entitlements
+          python3 -c '
+          import json, pathlib
+          for path in sorted(pathlib.Path(".").rglob("*.xcstrings")):
+              json.loads(path.read_text(encoding="utf-8"))
+              print("OK:", path)
+          '
+
+      - name: Build unsigned Release arm64 app
+        run: |
+          xcodebuild build \
+            -project XHS_Downloader_iOS.xcodeproj \
+            -scheme XHS_Downloader_iOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/XHSDerivedData" \
+            -arch arm64 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package and verify unsigned IPA
+        id: ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRODUCTS="$RUNNER_TEMP/XHSDerivedData/Build/Products/Release-iphoneos"
+          APP_PATH=$(find "$PRODUCTS" -maxdepth 1 -type d -name '*.app' -print -quit)
+          test -n "$APP_PATH"
+          IPA_PATH="$RUNNER_TEMP/XHS-Downloader-iOS-${GITHUB_SHA::7}-unsigned.ipa"
+          python3 scripts/package-unsigned-ipa.py --app "$APP_PATH" --output "$IPA_PATH"
+          shasum -a 256 "$IPA_PATH"
+          ls -lh "$IPA_PATH"
+          echo "path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: XHS-Downloader-iOS-${{ github.sha }}-unsigned
+          path: ${{ steps.ipa.outputs.path }}
+          if-no-files-found: error
+          retention-days: 14
