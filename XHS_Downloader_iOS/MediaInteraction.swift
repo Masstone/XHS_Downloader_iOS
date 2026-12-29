@@ -412,7 +412,6 @@ final class MediaThumbnailCache {
                         let options = PHImageRequestOptions()
                         options.deliveryMode = .highQualityFormat
                         options.resizeMode = .exact
-                        options.preferHDR = true
                         options.isNetworkAccessAllowed = isNetworkAccessAllowed
                         return PHImageManager.default().requestImage(
                             for: asset,
@@ -702,7 +701,6 @@ final class MediaPreviewImages {
                 await withCheckedContinuation { continuation in
                     box.start(continuation: continuation) {
                         let options = PHImageRequestOptions()
-                        options.preferHDR = true
                         options.deliveryMode = .highQualityFormat
                         options.isNetworkAccessAllowed = isNetworkAccessAllowed
                         return PHImageManager.default().requestImage(

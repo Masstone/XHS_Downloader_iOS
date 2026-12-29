@@ -689,7 +689,7 @@ struct MediaLibraryView: View {
                 makeSnapshot()
             }
         NavigationStack {
-            GeometryReader { geometry in
+            let content = GeometryReader { geometry in
                 let count = dynamicTypeSize.isAccessibilitySize && geometry.size.width < 520
                     ? 1
                     : max(2, Int(geometry.size.width / 260))
@@ -1073,7 +1073,14 @@ struct MediaLibraryView: View {
                 if let message { errorMessage = message; presentation.errorMessage = nil }
             }
             .onDisappear { presentation.cancel() }
-            .alert(showsDeletion ? L10n.format("library.delete.title", deletion.count) : L10n.text("common.notice"),
+            libraryPresentation(content)
+        }
+    }
+
+    private func libraryPresentation<Content: View>(_ content: Content) -> some View {
+        Group {
+            content
+                .alert(showsDeletion ? L10n.format("library.delete.title", deletion.count) : L10n.text("common.notice"),
                    isPresented: Binding(get: { showsDeletion || errorMessage != nil }, set: {
                        if !$0 { showsDeletion = false; errorMessage = nil }
                    })) {
@@ -2878,7 +2885,6 @@ final class PhotosMediaController: UIViewController, UIScrollViewDelegate, PHLiv
         // owns the long press and reveals it through its playback delegate.
         canvas.bringSubviewToFront(imageView)
         let options = PHLivePhotoRequestOptions()
-        options.preferHDR = true
         options.isNetworkAccessAllowed = true
         options.deliveryMode = .highQualityFormat
         request = PHImageManager.default().requestLivePhoto(
