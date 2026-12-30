@@ -12,7 +12,10 @@ struct LivePhotoNoteRegressionTests {
         try #require(Bundle(for: LivePhotoFixtureBundle.self).url(forResource: name, withExtension: ext))
     }
 
-    @Test func photoImportTimelineStaysBelowObservedChainingBoundary() {
+    @Test func photoImportTimelineUsesObservedChainingCadence() {
+        // iOS 17.7 keeps chaining at a 2-second gap and drops past it, so the
+        // cadence sits at that observed maximum: strictly increasing, no gap
+        // larger than the boundary.
         let base = Date(timeIntervalSince1970: 1_700_000_000)
         let dates = (0..<4).map { PhotoImportTimeline.creationDate(base: base, mediaIndex: $0) }
         #expect(dates.first == base)
@@ -22,7 +25,7 @@ struct LivePhotoNoteRegressionTests {
         for (earlier, later) in zip(dates, dates.dropFirst()) {
             let gap = later.timeIntervalSince(earlier)
             #expect(gap > 0)
-            #expect(gap < 2)
+            #expect(gap <= 2.0 + 0.001)
         }
     }
 

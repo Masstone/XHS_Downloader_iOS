@@ -41,11 +41,12 @@ enum PhotoLibraryError: LocalizedError {
     }
 }
 
-/// On-device testing shows Photos stops chaining these imported Live Photos
-/// once adjacent creation dates exceed about two seconds. A 1.9-second cadence
-/// minimizes clip overlap without sitting on that boundary.
+/// On-device testing (iOS 17.7) shows Photos keeps chaining these imported
+/// Live Photos at a 2-second cadence and stops once the gap grows past it, so a
+/// 2-second interval maximizes each clip's visible motion while still chaining.
+/// If a device fails to chain, lower this single value.
 enum PhotoImportTimeline {
-    static let interval: TimeInterval = 1.9
+    static let interval: TimeInterval = 2.0
 
     static func creationDate(base: Date, mediaIndex: Int) -> Date {
         base.addingTimeInterval(Double(max(0, mediaIndex)) * interval)
